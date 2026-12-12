@@ -75,6 +75,10 @@ def chat_json(cfg: ModelConfig, system: str, user: str) -> ChatResult:
     counts = payload.get("usage") or {}
     prompt = counts.get("prompt_tokens")
     completion = counts.get("completion_tokens")
+    total = counts.get("total_tokens")
+    # Some providers (Gemini) leave hidden reasoning out of completion_tokens but bill it as output; total minus prompt catches it.
+    if prompt is not None and completion is not None and total is not None and total - prompt > completion:
+        completion = total - prompt
     details = counts.get("prompt_tokens_details") or {}
     usage = Usage(prompt or 0, completion or 0, details.get("cached_tokens") or 0,
                   reported=prompt is not None and completion is not None)
