@@ -51,6 +51,12 @@ python -m tryout board
 Output: the live progress of each contender, a ranked table, `tryout-runs/<run>/report.md`, `winner.patch`, and the
 same report stored on the Archil ledger disk.
 
+**Cost tracking.** The report shows input/output tokens and estimated USD per attempt. On the board, each model’s
+total spend across all strategies, including losing attempts, is divided by its wins for `cost_per_win` and by
+its attempts for `avg_cost`. Missing usage or prices make the affected costs `n/a`. To add or override rates
+in USD per million tokens, point `TRYOUT_PRICES` to a JSON file such as
+`{"my-model": {"input": 1, "cached_input": 0.1, "output": 5}}`.
+
 ## The demo task
 
 `examples/invoice-bug` is a small billing module with three real money bugs:

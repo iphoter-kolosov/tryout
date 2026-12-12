@@ -32,7 +32,29 @@ class ModelConfig:
         return cls(model=chosen, base_url=os.environ.get("TRYOUT_BASE_URL", DEFAULT_BASE_URL).rstrip("/"), api_key=key)
 
 
-def chat_json(cfg: ModelConfig, system: str, user: str) -> dict:
+@dataclass(frozen=True)
+class Usage:
+    prompt_tokens: int
+    completion_tokens: int
+    cached_tokens: int = 0
+    reported: bool = True
+
+
+@dataclass(frozen=True)
+class ChatResult:
+    data: dict
+    usage: Usage
+
+
+class ChatResponseError(RuntimeError):
+    """A model response can be billable even when its message is unusable."""
+
+    def __init__(self, message: str, usage: Usage) -> None:
+        super().__init__(message)
+        self.usage = usage
+
+
+def chat_json(cfg: ModelConfig, system: str, user: str) -> ChatResult:
     """One chat completion that must return a JSON object."""
     body = {
         "model": cfg.model,
@@ -50,8 +72,17 @@ def chat_json(cfg: ModelConfig, system: str, user: str) -> dict:
             payload = json.load(resp)
     except urllib.error.HTTPError as err:
         raise RuntimeError(f"model call failed: HTTP {err.code}: {err.read()[:400]!r}") from err
-    content = payload["choices"][0]["message"]["content"]
+    counts = payload.get("usage") or {}
+    prompt = counts.get("prompt_tokens")
+    completion = counts.get("completion_tokens")
+    details = counts.get("prompt_tokens_details") or {}
+    usage = Usage(prompt or 0, completion or 0, details.get("cached_tokens") or 0,
+                  reported=prompt is not None and completion is not None)
     try:
-        return json.loads(content)
-    except json.JSONDecodeError as err:
-        raise RuntimeError(f"model returned non-JSON: {content[:300]!r}") from err
+        content = payload["choices"][0]["message"]["content"]
+        data = json.loads(content)
+    except (KeyError, IndexError, TypeError, json.JSONDecodeError) as err:
+        raise ChatResponseError(f"invalid model message: {err}", usage) from err
+    if not isinstance(data, dict):
+        raise ChatResponseError("model message must be a JSON object", usage)
+    return ChatResult(data, usage)

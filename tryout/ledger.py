@@ -7,11 +7,14 @@ from __future__ import annotations
 import csv
 import io
 import json
+from collections import defaultdict
+from dataclasses import dataclass
 
 import archil
 
 LEDGER_DISK = "tryout-ledger"
-HEADER = ["run_id", "task", "name", "strategy", "model", "passed", "diff_lines", "rounds", "seconds", "winner"]
+HEADER = ["run_id", "task", "name", "strategy", "model", "passed", "diff_lines", "rounds", "seconds", "winner",
+          "tokens_in", "tokens_out", "cost_usd"]
 
 
 def _disk() -> "archil.Disk":
@@ -30,29 +33,56 @@ def _read(disk: "archil.Disk", key: str) -> str:
         raise
 
 
+def _attempt_rows(disk: "archil.Disk") -> csv.DictReader:
+    rows = csv.DictReader(io.StringIO(_read(disk, "attempts.csv"), newline=""))
+    if rows.fieldnames == HEADER[:-3]:
+        # A legacy header may precede both short historical rows and newly extended rows.
+        rows.fieldnames = HEADER
+    return rows
+
+
 def record(run_id: str, task: str, attempts: list, winner: str | None, report_md: str) -> str:
     disk = _disk()
-    existing = _read(disk, "attempts.csv")
-    buf = io.StringIO()
-    writer = csv.writer(buf)
-    if not existing:
-        writer.writerow(HEADER)
+    buf = io.StringIO(newline="")
+    writer = csv.DictWriter(buf, fieldnames=HEADER)
+    writer.writeheader()
+    writer.writerows(_attempt_rows(disk))
     for a in attempts:
-        writer.writerow([run_id, task, a.name, a.strategy, a.model, a.passed, a.diff_lines, a.rounds, a.seconds, a.name == winner])
-    disk.put_object("attempts.csv", existing + buf.getvalue())
+        writer.writerow({"run_id": run_id, "task": task, "name": a.name, "strategy": a.strategy,
+                         "model": a.model, "passed": a.passed, "diff_lines": a.diff_lines,
+                         "rounds": a.rounds, "seconds": a.seconds, "winner": a.name == winner,
+                         "tokens_in": a.tokens_in, "tokens_out": a.tokens_out, "cost_usd": a.cost_usd})
+    disk.put_object("attempts.csv", buf.getvalue())
     disk.put_object(f"runs/{run_id}/report.md", report_md)
     disk.put_object(f"runs/{run_id}/attempts.json", json.dumps([a.__dict__ for a in attempts], indent=2))
     return disk.id
 
 
+@dataclass
+class _ModelCosts:
+    total: float | None = 0.0
+    attempts: int = 0
+    wins: int = 0
+
+
 def leaderboard() -> list[dict]:
-    """Win rate per strategy+model across all recorded runs."""
-    text = _read(_disk(), "attempts.csv")
+    """Win counts per strategy and model, with costs pooled across each model's strategies."""
     stats: dict[tuple, dict] = {}
-    for row in csv.DictReader(io.StringIO(text)):
+    models: dict[str, _ModelCosts] = defaultdict(_ModelCosts)
+    for row in _attempt_rows(_disk()):
         key = (row["strategy"], row["model"])
         s = stats.setdefault(key, {"strategy": key[0], "model": key[1], "runs": 0, "wins": 0, "passed": 0})
         s["runs"] += 1
-        s["wins"] += row["winner"] == "True"
+        won = row["winner"] == "True"
+        s["wins"] += won
         s["passed"] += row["passed"] == "True"
+        costs = models[row["model"]]
+        costs.attempts += 1
+        costs.wins += won
+        if costs.total is not None:
+            costs.total = costs.total + float(row["cost_usd"]) if row["cost_usd"] else None
+    for s in stats.values():
+        costs = models[s["model"]]
+        s["avg_cost"] = costs.total / costs.attempts if costs.total is not None else None
+        s["cost_per_win"] = costs.total / costs.wins if costs.total is not None and costs.wins else None
     return sorted(stats.values(), key=lambda s: (-s["wins"], -s["passed"]))

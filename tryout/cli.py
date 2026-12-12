@@ -35,14 +35,25 @@ def _parse_agents(spec: str, default_model: str) -> list[Attempt]:
     return attempts
 
 
+def _money(amount: float | None) -> str:
+    return "n/a" if amount is None else f"${amount:.4f}"
+
+
 def _report(run_id: str, task: str, base_tests: int, attempts: list[Attempt], winner: Attempt | None) -> str:
     lines = [f"# Tryout {run_id}", "", f"**Task:** {task}", "",
              f"Baseline tests exit code: {base_tests} (the untouched world).", "",
-             "| contender | model | passed | diff lines | rounds | seconds | note |", "|---|---|---|---|---|---|---|"]
+             "| contender | model | passed | diff lines | rounds | seconds | tokens (in/out) | cost $ | note |",
+             "|---|---|---|---|---|---|---|---|---|"]
+    total: float | None = 0.0
     for a in sorted(attempts, key=Attempt.score):
         mark = "🏆 " if winner and a.name == winner.name else ""
         note = a.error or (a.plans[-1] if a.plans else "")
-        lines.append(f"| {mark}{a.name} | {a.model} | {'yes' if a.passed else 'no'} | {a.diff_lines} | {a.rounds} | {a.seconds} | {note[:90]} |")
+        lines.append(f"| {mark}{a.name} | {a.model} | {'yes' if a.passed else 'no'} | {a.diff_lines} | "
+                     f"{a.rounds} | {a.seconds} | {a.tokens_in}/{a.tokens_out} | {_money(a.cost_usd)} | {note[:90]} |")
+        if total is not None:
+            total = total + a.cost_usd if a.cost_usd is not None else None
+    lines += ["", f"Total for this run: {_money(total)} across {len(attempts)} attempts; "
+                  f"winner cost {_money(winner.cost_usd if winner else None)}"]
     if winner:
         lines += ["", f"## Winning patch ({winner.name})", "", "```diff", winner.diff.strip(), "```"]
     else:
@@ -97,9 +108,10 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_board(_: argparse.Namespace) -> int:
     rows = ledger.leaderboard()
-    print("| strategy | model | runs | wins | passed |\n|---|---|---|---|---|")
+    print("| strategy | model | runs | wins | passed | cost_per_win | avg_cost |\n|---|---|---|---|---|---|---|")
     for r in rows:
-        print(f"| {r['strategy']} | {r['model']} | {r['runs']} | {r['wins']} | {r['passed']} |")
+        print(f"| {r['strategy']} | {r['model']} | {r['runs']} | {r['wins']} | {r['passed']} | "
+              f"{_money(r['cost_per_win'])} | {_money(r['avg_cost'])} |")
     return 0
 
 

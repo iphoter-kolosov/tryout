@@ -4,7 +4,8 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
-from .llm import ModelConfig, chat_json
+from .llm import ChatResponseError, ModelConfig, Usage, chat_json
+from .prices import cost_usd
 from .world import World
 
 MAX_CONTEXT_FILES = 40
@@ -36,6 +37,19 @@ class Attempt:
     seconds: float = 0.0
     plans: list[str] = field(default_factory=list)
     error: str = ""
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cost_usd: float | None = 0.0
+
+    def record_usage(self, usage: Usage) -> None:
+        self.tokens_in += usage.prompt_tokens
+        self.tokens_out += usage.completion_tokens
+        if self.cost_usd is not None:
+            subtotal = self.cost_usd
+            self.cost_usd = None
+            charge = cost_usd(self.model, usage)
+            if charge is not None:
+                self.cost_usd = subtotal + charge
 
     def score(self) -> tuple:
         # Passing beats failing; then smaller diff; then fewer rounds; then speed.
@@ -59,9 +73,17 @@ def compete(attempt: Attempt, world: World, cfg: ModelConfig, task: str, test_cm
                 f"Task: {task}\nYour strategy: {STRATEGIES[attempt.strategy]}\n"
                 f"Test command: {test_cmd} (exit {result.exit_code})\n\n{_snapshot(world, result.output)}"
             )
-            reply = chat_json(cfg, SYSTEM, prompt)
-            attempt.plans.append(str(reply.get("plan", "")))
-            for f in reply.get("files", []):
+            try:
+                reply = chat_json(cfg, SYSTEM, prompt)
+            except ChatResponseError as err:
+                attempt.record_usage(err.usage)
+                raise
+            except Exception:
+                attempt.cost_usd = None
+                raise
+            attempt.record_usage(reply.usage)
+            attempt.plans.append(str(reply.data.get("plan", "")))
+            for f in reply.data.get("files", []):
                 if "/tests/" in f"/{f['path']}" or f["path"].startswith("test"):
                     continue  # editing tests would be cheating
                 world.write(f["path"], f["content"])
